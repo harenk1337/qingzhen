@@ -148,7 +148,7 @@ if ! command -v meson >/dev/null 2>&1; then
   fi
 fi
 
-export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/lib/x86_64-linux-gnu/pkgconfig:$PREFIX/lib64/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 if [[ "$HOST_OS" == "windows" ]]; then
   export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 fi
@@ -336,6 +336,7 @@ echo "=== Building dav1d ($DAV1D_TAG) ==="
 if [[ ! -f "$BUILD_ROOT/dav1d/build.ninja" ]]; then
   meson setup "$BUILD_ROOT/dav1d" "$SRC_DIR/dav1d" \
     --prefix="$PREFIX" \
+    --libdir=lib \
     --default-library=static \
     --buildtype=release \
     -Denable_tools=false \
