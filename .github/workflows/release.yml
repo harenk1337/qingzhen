@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test -count=1 -v ./...
+
+      - name: Package Windows portable ZIP
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          go run assets/package_portable.go -version $tag
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-amd64
+          path: |
+            dist/QingZhen-*-windows-amd64.zip
+            dist/QingZhen-*-windows-amd64.zip.sha256
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install build tools
+        run: brew install cmake ninja meson pkg-config
+
+      - name: Build trimmed static FFmpeg
+        run: bash scripts/build_ffmpeg.sh --out .ffmpeg-build/out/ffmpeg
+
+      - name: Bundle embedded FFmpeg
+        env:
+          FFMPEG_PATH: .ffmpeg-build/out/ffmpeg
+        run: go run assets/bundle_ffmpeg.go
+
+      - name: Vet and test
+        run: |
+          go vet -tags embed_ffmpeg ./...
+          go test -tags embed_ffmpeg -count=1 -v -run 'TestPublishCollision|TestParseProbe|TestExtractFFmpeg|TestEmbeddedFFmpegRuns|TestVideoArgs|TestCodecFPSAndAudioOptions|TestPortableDataDir|TestExtractFFmpegInDir' ./...
+
+      - name: Package macOS portable ZIP
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          go run assets/package_portable.go -version "$TAG"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: |
+            dist/QingZhen-*-macos-*.zip
+            dist/QingZhen-*-macos-*.zip.sha256
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build meson nasm pkg-config zlib1g-dev
+
+      - name: Build trimmed static FFmpeg
+        run: bash scripts/build_ffmpeg.sh --out .ffmpeg-build/out/ffmpeg
+
+      - name: Bundle embedded FFmpeg
+        env:
+          FFMPEG_PATH: .ffmpeg-build/out/ffmpeg
+        run: go run assets/bundle_ffmpeg.go
+
+      - name: Vet and test
+        run: |
+          go vet -tags embed_ffmpeg ./...
+          go test -tags embed_ffmpeg -count=1 -v -run 'TestPublishCollision|TestParseProbe|TestExtractFFmpeg|TestEmbeddedFFmpegRuns|TestVideoArgs|TestCodecFPSAndAudioOptions|TestPortableDataDir|TestExtractFFmpegInDir' ./...
+
+      - name: Package Linux portable tar.gz
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          go run assets/package_portable.go -version "$TAG"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-amd64
+          path: |
+            dist/QingZhen-*-linux-amd64.tar.gz
+            dist/QingZhen-*-linux-amd64.tar.gz.sha256
+
+  publish-release:
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Consolidate checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cat release-assets/*.sha256 > release-assets/SHA256SUMS.txt
+          rm -f release-assets/*.sha256
+          ls -lh release-assets
+
+          cat >release-notes.md <<'EOF'
+          ## 轻帧 · QingZhen __TAG__
+
+          轻量、离线、开箱即用的跨平台批量视频压缩工具（Go + MyGo 原生界面 + 内嵌裁剪版 FFmpeg 9.1）。
+
+          ### 核心特性
+          - **零依赖开箱即用**：内置裁剪编译的静态版 **FFmpeg 9.1**（含 `libx264`、`libx265`、`libsvtav1`、`libdav1d` 及 NVIDIA NVENC 支持），无需本地预先安装 FFmpeg。
+          - **真·绿色便携模式**：发行包自带 `data/` 目录，界面主题偏好与 FFmpeg 缓存均保存在同级 `data/` 目录中，不留系统残留。
+          - **主流编码全覆盖**：支持 **H.264**、**H.265 (HEVC)**、**AV1**（SVT-AV1 软编 + dav1d 软解）；Windows 与 Linux 支持按编码器自动检测 NVIDIA NVENC 硬件加速并自动回退 CPU。
+          - **精细参数调节与提示**：提供三档快捷预设（高清 / 均衡 / 小体积）、**CRF 16–45 微调**、分辨率上限、**帧率上限**（仅限制高帧率不补帧）、**音轨与 AAC 码率控制**，每项设置旁均附带 `?` 悬停使用提示。
+          - **安全输出校验**：临时文件转码后校验时长与音轨数再原子重命名，不覆盖原视频与已有文件。
+
+          ### 发行包下载
+          | 平台 | 文件 | 说明 |
+          | --- | --- | --- |
+          | **Windows x64** | `QingZhen-__TAG__-windows-amd64.zip` | 解压后直接运行 `QingZhen.exe` |
+          | **macOS (Apple Silicon)** | `QingZhen-__TAG__-macos-arm64.zip` | 解压后运行 `QingZhen.app`（首次打开如遇提示可执行 `xattr -dr com.apple.quarantine QingZhen.app`） |
+          | **Linux x64** | `QingZhen-__TAG__-linux-amd64.tar.gz` | 解压后运行 `./qingzhen`（桌面环境需具备 GTK3 / WebKitGTK 系统库） |
+          | **校验文件** | `SHA256SUMS.txt` | 各平台压缩包 SHA-256 校验值 |
+          EOF
+          sed -i "s/^          //; s/__TAG__/$TAG/g" release-notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "轻帧 QingZhen $TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" release-assets/* --title "轻帧 QingZhen $TAG" --notes-file release-notes.md
+          fi

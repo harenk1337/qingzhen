@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -28,7 +27,7 @@ func (t tools) binary() (string, error) {
 
 func command(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	configureCmd(cmd)
 	return cmd
 }
 
@@ -198,24 +197,16 @@ func (t tools) thumbnail(ctx context.Context, path string, m media) []byte {
 	return b
 }
 
-// MoveFile refuses an existing destination even if another instance just created it.
+// publish refuses an existing destination even if another instance just created it.
 func publish(tmp, dir, source string) (string, error) {
 	base := strings.TrimSuffix(filepath.Base(source), filepath.Ext(source)) + "_compressed"
-	from, err := syscall.UTF16PtrFromString(tmp)
-	if err != nil {
-		return "", err
-	}
 	for i := 1; ; i++ {
 		name := base
 		if i > 1 {
 			name += fmt.Sprintf("_%d", i)
 		}
 		path := filepath.Join(dir, name+".mp4")
-		to, err := syscall.UTF16PtrFromString(path)
-		if err != nil {
-			return "", err
-		}
-		err = syscall.MoveFile(from, to)
+		err := moveNoReplace(tmp, path)
 		if err == nil {
 			return path, nil
 		}

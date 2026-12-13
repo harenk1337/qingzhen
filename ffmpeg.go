@@ -4,20 +4,18 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
-
-//go:embed assets/ffmpeg.exe.gz
-var embeddedFFmpeg []byte
 
 var (
 	embeddedMu   sync.Mutex
@@ -53,14 +51,26 @@ func portableDataDir() string {
 }
 
 func portableDataDirFor(exePath string) string {
-	dir := filepath.Join(filepath.Dir(exePath), "data")
-	if info, err := os.Stat(dir); err == nil && info.IsDir() {
-		return dir
+	exeDir := filepath.Dir(exePath)
+	candidates := []string{filepath.Join(exeDir, "data")}
+	if filepath.Base(exeDir) == "MacOS" && filepath.Base(filepath.Dir(exeDir)) == "Contents" {
+		candidates = append(candidates, filepath.Clean(filepath.Join(exeDir, "..", "..", "..", "data")))
+	}
+	for _, dir := range candidates {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir
+		}
 	}
 	return ""
 }
 
 func extractEmbeddedFFmpeg() (string, error) {
+	if len(embeddedFFmpeg) == 0 {
+		if path, err := exec.LookPath("ffmpeg"); err == nil {
+			return path, nil
+		}
+		return "", errors.New("未找到内置或系统 FFmpeg")
+	}
 	if dir := portableDataDir(); dir != "" {
 		if path, err := extractFFmpegInDir(dir, embeddedFFmpeg); err == nil {
 			return path, nil
@@ -105,9 +115,12 @@ func extractFFmpegInDir(baseDir string, payload []byte) (string, error) {
 	sum := sha256.Sum256(payload)
 	tag := "ffmpeg-" + hex.EncodeToString(sum[:8])
 	dir := filepath.Join(baseDir, tag)
-	target := filepath.Join(dir, "ffmpeg.exe")
+	target := filepath.Join(dir, ffmpegBinaryName)
 
 	if info, err := os.Stat(target); err == nil && info.Mode().IsRegular() && info.Size() == wantSize {
+		if runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+			_ = os.Chmod(target, 0755)
+		}
 		return target, nil
 	}
 
@@ -148,6 +161,11 @@ func extractFFmpegInDir(baseDir string, payload []byte) (string, error) {
 	}
 	if n != wantSize {
 		return "", fmt.Errorf("内置 FFmpeg 解压大小不匹配：got %d, want %d", n, wantSize)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(tmp, 0755); err != nil {
+			return "", err
+		}
 	}
 
 	if err := os.Rename(tmp, target); err != nil {

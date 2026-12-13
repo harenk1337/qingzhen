@@ -10,17 +10,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 )
 
 func resolveFFmpeg() (string, error) {
 	if p := os.Getenv("FFMPEG_PATH"); p != "" {
 		return p, nil
 	}
-	const defaultPath = `C:\ffmpeg\bin\ffmpeg.exe`
-	if info, err := os.Stat(defaultPath); err == nil && info.Mode().IsRegular() {
-		return defaultPath, nil
+	if runtime.GOOS == "windows" {
+		const defaultPath = `C:\ffmpeg\bin\ffmpeg.exe`
+		if info, err := os.Stat(defaultPath); err == nil && info.Mode().IsRegular() {
+			return defaultPath, nil
+		}
 	}
 	return exec.LookPath("ffmpeg")
+}
+
+func resolveOutPath() string {
+	if p := os.Getenv("FFMPEG_OUT"); p != "" {
+		return p
+	}
+	if runtime.GOOS == "windows" {
+		return "assets/ffmpeg.exe.gz"
+	}
+	return "assets/ffmpeg.gz"
 }
 
 func main() {
@@ -37,9 +50,9 @@ func main() {
 	}
 	defer src.Close()
 
-	const outDir = "assets"
-	const outPath = "assets/ffmpeg.exe.gz"
-	tmp, err := os.CreateTemp(outDir, "ffmpeg-*.exe.gz.tmp")
+	outPath := resolveOutPath()
+	outDir := filepath.Dir(outPath)
+	tmp, err := os.CreateTemp(outDir, "ffmpeg-*.gz.tmp")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "create temp: %v\n", err)
 		os.Exit(1)

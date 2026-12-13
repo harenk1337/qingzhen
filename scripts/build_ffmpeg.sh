@@ -1,7 +1,34 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-OUT_PATH=".ffmpeg-build/out/ffmpeg.exe"
+UNAME_S="$(uname -s)"
+case "$UNAME_S" in
+  MINGW*|MSYS*|CYGWIN*)
+    HOST_OS="windows"
+    DEFAULT_OUT=".ffmpeg-build/out/ffmpeg.exe"
+    ;;
+  Linux*)
+    HOST_OS="linux"
+    DEFAULT_OUT=".ffmpeg-build/out/ffmpeg"
+    ;;
+  Darwin*)
+    HOST_OS="darwin"
+    DEFAULT_OUT=".ffmpeg-build/out/ffmpeg"
+    ;;
+  *)
+    echo "Unsupported OS: $UNAME_S" >&2
+    exit 1
+    ;;
+esac
+
+UNAME_M="$(uname -m)"
+case "$UNAME_M" in
+  x86_64|amd64) FF_ARCH="x86_64" ;;
+  arm64|aarch64) FF_ARCH="aarch64" ;;
+  *) FF_ARCH="$UNAME_M" ;;
+esac
+
+OUT_PATH="$DEFAULT_OUT"
 WORK_DIR=".ffmpeg-build"
 PROXY_URL="${HTTPS_PROXY:-${HTTP_PROXY:-}}"
 
@@ -56,10 +83,12 @@ if [[ -n "$PROXY_URL" ]]; then
   export https_proxy="$PROXY_URL"
 fi
 
-if [[ -d "/ucrt64/bin" ]]; then
-  export PATH="/ucrt64/bin:$PATH"
-elif [[ -d "/c/mingw64/bin" ]]; then
-  export PATH="/c/mingw64/bin:$PATH"
+if [[ "$HOST_OS" == "windows" ]]; then
+  if [[ -d "/ucrt64/bin" ]]; then
+    export PATH="/ucrt64/bin:$PATH"
+  elif [[ -d "/c/mingw64/bin" ]]; then
+    export PATH="/c/mingw64/bin:$PATH"
+  fi
 fi
 
 mkdir -p "$WORK_DIR"
@@ -69,7 +98,7 @@ BUILD_ROOT="$WORK_DIR/build"
 SHIM_DIR="$WORK_DIR/shim-bin"
 mkdir -p "$SRC_DIR" "$BUILD_ROOT" "$SHIM_DIR" "$(dirname "$OUT_PATH")"
 
-if command -v cygpath >/dev/null 2>&1; then
+if [[ "$HOST_OS" == "windows" ]] && command -v cygpath >/dev/null 2>&1; then
   PREFIX="$(cygpath -m "$WORK_DIR/prefix")"
   OUT_ABS_DIR="$(cygpath -m "$(cd "$(dirname "$OUT_PATH")" && pwd)")"
   OUT_FILE="$OUT_ABS_DIR/$(basename "$OUT_PATH")"
@@ -119,11 +148,15 @@ if ! command -v meson >/dev/null 2>&1; then
   fi
 fi
 
-export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
-export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+if [[ "$HOST_OS" == "windows" ]]; then
+  export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+fi
 
 if command -v nproc >/dev/null 2>&1; then
   NPROC="$(nproc)"
+elif [[ "$HOST_OS" == "darwin" ]]; then
+  NPROC="$(sysctl -n hw.ncpu)"
 else
   NPROC="${NUMBER_OF_PROCESSORS:-4}"
 fi
@@ -140,36 +173,40 @@ clone_repo() {
   git clone --depth 1 --branch "$ref" "$url" "$dir"
 }
 
-echo "=== Toolchain ==="
+echo "=== Toolchain ($HOST_OS / $FF_ARCH) ==="
 echo "PREFIX=$PREFIX"
 echo "NPROC=$NPROC"
-gcc --version | head -n 1
+cc --version | head -n 1
 cmake --version | head -n 1
 meson --version
-nasm -v
-
-# 1. zlib
-clone_repo "https://github.com/madler/zlib.git" "$ZLIB_TAG" "$SRC_DIR/zlib"
-echo "=== Building zlib ($ZLIB_TAG) ==="
-cmake -S "$SRC_DIR/zlib" -B "$BUILD_ROOT/zlib" -G Ninja \
-  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-  -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_SHARED_LIBS=OFF \
-  -DZLIB_BUILD_EXAMPLES=OFF
-cmake --build "$BUILD_ROOT/zlib" -j"$NPROC"
-cmake --install "$BUILD_ROOT/zlib"
-rm -f "$PREFIX/bin/libzlib.dll" "$PREFIX/lib/libzlib.dll.a"
-if [[ ! -f "$PREFIX/lib/libz.a" ]]; then
-  for cand in "$PREFIX/lib/libzs.a" "$PREFIX/lib/libzlibstatic.a"; do
-    if [[ -f "$cand" ]]; then
-      cp -f "$cand" "$PREFIX/lib/libz.a"
-      break
-    fi
-  done
+if [[ "$FF_ARCH" == "x86_64" ]]; then
+  nasm -v
 fi
-if [[ ! -f "$PREFIX/lib/pkgconfig/zlib.pc" ]]; then
-  cat >"$PREFIX/lib/pkgconfig/zlib.pc" <<EOF
+
+# 1. zlib (Windows/Linux build static zlib; macOS uses system libz)
+if [[ "$HOST_OS" != "darwin" ]]; then
+  clone_repo "https://github.com/madler/zlib.git" "$ZLIB_TAG" "$SRC_DIR/zlib"
+  echo "=== Building zlib ($ZLIB_TAG) ==="
+  cmake -S "$SRC_DIR/zlib" -B "$BUILD_ROOT/zlib" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DZLIB_BUILD_EXAMPLES=OFF
+  cmake --build "$BUILD_ROOT/zlib" -j"$NPROC"
+  cmake --install "$BUILD_ROOT/zlib"
+  rm -f "$PREFIX/bin/libzlib.dll" "$PREFIX/lib/libzlib.dll.a" "$PREFIX/lib/libz.so"*
+  if [[ ! -f "$PREFIX/lib/libz.a" ]]; then
+    for cand in "$PREFIX/lib/libzs.a" "$PREFIX/lib/libzlibstatic.a"; do
+      if [[ -f "$cand" ]]; then
+        cp -f "$cand" "$PREFIX/lib/libz.a"
+        break
+      fi
+    done
+  fi
+  if [[ ! -f "$PREFIX/lib/pkgconfig/zlib.pc" ]]; then
+    cat >"$PREFIX/lib/pkgconfig/zlib.pc" <<EOF
 prefix=$PREFIX
 exec_prefix=\${prefix}
 libdir=\${prefix}/lib
@@ -181,20 +218,27 @@ Version: 1.3.1
 Libs: -L\${libdir} -lz
 Cflags: -I\${includedir}
 EOF
-else
-  sed -i 's/-lzlibstatic/-lz/g; s/-lzs/-lz/g' "$PREFIX/lib/pkgconfig/zlib.pc"
+  else
+    sed -i 's/-lzlibstatic/-lz/g; s/-lzs/-lz/g' "$PREFIX/lib/pkgconfig/zlib.pc"
+  fi
 fi
 
-# 2. nv-codec-headers
-clone_repo "https://github.com/FFmpeg/nv-codec-headers.git" "$NV_CODEC_TAG" "$SRC_DIR/nv-codec-headers"
-echo "=== Installing nv-codec-headers ($NV_CODEC_TAG) ==="
-make -C "$SRC_DIR/nv-codec-headers" PREFIX="$PREFIX" install
+# 2. nv-codec-headers (Windows and Linux only)
+if [[ "$HOST_OS" != "darwin" ]]; then
+  clone_repo "https://github.com/FFmpeg/nv-codec-headers.git" "$NV_CODEC_TAG" "$SRC_DIR/nv-codec-headers"
+  echo "=== Installing nv-codec-headers ($NV_CODEC_TAG) ==="
+  make -C "$SRC_DIR/nv-codec-headers" PREFIX="$PREFIX" install
+fi
 
 # 3. x264
 clone_repo "https://github.com/mirror/x264.git" "$X264_BRANCH" "$SRC_DIR/x264"
 echo "=== Building x264 ($X264_BRANCH) ==="
 if [[ ! -f "$PREFIX/lib/libx264.a" ]]; then
   mkdir -p "$BUILD_ROOT/x264"
+  X264_EXTRA=()
+  if [[ "$HOST_OS" != "windows" ]]; then
+    X264_EXTRA+=(--enable-pic)
+  fi
   (
     cd "$BUILD_ROOT/x264"
     "$SRC_DIR/x264/configure" \
@@ -207,7 +251,8 @@ if [[ ! -f "$PREFIX/lib/libx264.a" ]]; then
       --disable-ffms \
       --disable-gpac \
       --disable-lsmash \
-      --enable-strip
+      --enable-strip \
+      "${X264_EXTRA[@]}"
     touch .depend
     make -j"$NPROC"
     make install
@@ -217,7 +262,11 @@ fi
 # 4. x265
 clone_repo "https://github.com/videolan/x265.git" "$X265_REF" "$SRC_DIR/x265"
 echo "=== Building x265 ($X265_REF) ==="
-sed -i 's/CMP0025 OLD/CMP0025 NEW/g; s/CMP0054 OLD/CMP0054 NEW/g; s/if(CMAKE_RC_COMPILER)/if(FALSE)/' "$SRC_DIR/x265/source/CMakeLists.txt"
+if [[ "$HOST_OS" == "darwin" ]]; then
+  sed -i '' 's/CMP0025 OLD/CMP0025 NEW/g; s/CMP0054 OLD/CMP0054 NEW/g; s/if(CMAKE_RC_COMPILER)/if(FALSE)/' "$SRC_DIR/x265/source/CMakeLists.txt"
+else
+  sed -i 's/CMP0025 OLD/CMP0025 NEW/g; s/CMP0054 OLD/CMP0054 NEW/g; s/if(CMAKE_RC_COMPILER)/if(FALSE)/' "$SRC_DIR/x265/source/CMakeLists.txt"
+fi
 if [[ ! -f "$BUILD_ROOT/x265/build.ninja" ]]; then
   rm -rf "$BUILD_ROOT/x265"
 fi
@@ -225,12 +274,18 @@ cmake -S "$SRC_DIR/x265/source" -B "$BUILD_ROOT/x265" -G Ninja \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
   -DCMAKE_INSTALL_PREFIX="$PREFIX" \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
   -DENABLE_SHARED=OFF \
   -DENABLE_CLI=OFF \
   -DENABLE_TESTS=OFF \
   -DSTATIC_LINK_CRT=OFF
 cmake --build "$BUILD_ROOT/x265" -j"$NPROC"
 cmake --install "$BUILD_ROOT/x265"
+
+CXX_STDLIB="-lstdc++"
+if [[ "$HOST_OS" == "darwin" ]]; then
+  CXX_STDLIB="-lc++"
+fi
 if [[ ! -f "$PREFIX/lib/pkgconfig/x265.pc" ]]; then
   cat >"$PREFIX/lib/pkgconfig/x265.pc" <<EOF
 prefix=$PREFIX
@@ -242,13 +297,20 @@ Name: x265
 Description: H.265/HEVC video encoder
 Version: 4.1
 Libs: -L\${libdir} -lx265
-Libs.private: -lstdc++ -lm -lpthread
+Libs.private: $CXX_STDLIB -lm -lpthread
 Cflags: -I\${includedir}
 EOF
 else
-  sed -i 's/-lgcc_s//g' "$PREFIX/lib/pkgconfig/x265.pc"
-  if ! grep -q -- '-lstdc++' "$PREFIX/lib/pkgconfig/x265.pc"; then
-    sed -i 's/^Libs.private:/Libs.private: -lstdc++/' "$PREFIX/lib/pkgconfig/x265.pc"
+  if [[ "$HOST_OS" == "darwin" ]]; then
+    sed -i '' 's/-lgcc_s//g' "$PREFIX/lib/pkgconfig/x265.pc"
+    if ! grep -q -- "$CXX_STDLIB" "$PREFIX/lib/pkgconfig/x265.pc"; then
+      sed -i '' "s/^Libs.private:/Libs.private: $CXX_STDLIB/" "$PREFIX/lib/pkgconfig/x265.pc"
+    fi
+  else
+    sed -i 's/-lgcc_s//g' "$PREFIX/lib/pkgconfig/x265.pc"
+    if ! grep -q -- "$CXX_STDLIB" "$PREFIX/lib/pkgconfig/x265.pc"; then
+      sed -i "s/^Libs.private:/Libs.private: $CXX_STDLIB/" "$PREFIX/lib/pkgconfig/x265.pc"
+    fi
   fi
 fi
 
@@ -259,6 +321,7 @@ cmake -S "$SRC_DIR/svt-av1" -B "$BUILD_ROOT/svt-av1" -G Ninja \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
   -DCMAKE_INSTALL_PREFIX="$PREFIX" \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
   -DBUILD_SHARED_LIBS=OFF \
   -DBUILD_APPS=OFF \
   -DBUILD_DEC=OFF \
@@ -286,19 +349,45 @@ ninja -C "$BUILD_ROOT/dav1d" install
 # 7. FFmpeg
 clone_repo "https://github.com/FFmpeg/FFmpeg.git" "$FFMPEG_TAG" "$SRC_DIR/ffmpeg"
 echo "=== Building FFmpeg ($FFMPEG_TAG) ==="
+
+FF_OS_FLAGS=()
+FF_NVENC_FLAGS=()
+FF_LDFLAGS="-L$PREFIX/lib"
+FF_LIBS="$CXX_STDLIB -lpthread -lm"
+FF_BIN="ffmpeg"
+STRIP_FLAGS="-s"
+
+case "$HOST_OS" in
+  windows)
+    FF_OS_FLAGS+=(--target-os=mingw32 --disable-w32threads)
+    FF_NVENC_FLAGS+=(--enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc)
+    FF_LDFLAGS="$FF_LDFLAGS -static -static-libgcc -static-libstdc++"
+    FF_BIN="ffmpeg.exe"
+    ;;
+  linux)
+    FF_OS_FLAGS+=(--target-os=linux)
+    FF_NVENC_FLAGS+=(--enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc)
+    FF_LDFLAGS="$FF_LDFLAGS -static-libgcc -static-libstdc++"
+    ;;
+  darwin)
+    FF_OS_FLAGS+=(--target-os=darwin)
+    FF_NVENC_FLAGS+=(--disable-nvenc)
+    STRIP_FLAGS="-x"
+    ;;
+esac
+
 (
   cd "$SRC_DIR/ffmpeg"
   ./configure \
     --prefix="$PREFIX" \
-    --arch=x86_64 \
-    --target-os=mingw32 \
+    --arch="$FF_ARCH" \
+    "${FF_OS_FLAGS[@]}" \
     --enable-gpl \
     --enable-version3 \
     --enable-static \
     --disable-shared \
     --enable-small \
     --disable-autodetect \
-    --disable-w32threads \
     --disable-debug \
     --disable-doc \
     --disable-ffplay \
@@ -318,9 +407,7 @@ echo "=== Building FFmpeg ($FFMPEG_TAG) ==="
     --enable-encoder=libx265 \
     --enable-libsvtav1 \
     --enable-encoder=libsvtav1 \
-    --enable-ffnvcodec \
-    --enable-nvenc \
-    --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc \
+    "${FF_NVENC_FLAGS[@]}" \
     --enable-encoder=aac,mjpeg,wrapped_avframe,pcm_s16le \
     --enable-muxer=mp4,matroska,image2pipe,null \
     --enable-protocol=file,pipe \
@@ -328,17 +415,21 @@ echo "=== Building FFmpeg ($FFMPEG_TAG) ==="
     --enable-filter=scale,crop,pad,format,aformat,aresample,null,anull,fps,setpts,asetpts,transpose,hflip,vflip,color,sine,anullsrc \
     --pkg-config-flags="--static" \
     --extra-cflags="-I$PREFIX/include" \
-    --extra-ldflags="-L$PREFIX/lib -static -static-libgcc -static-libstdc++" \
-    --extra-libs="-lstdc++ -lpthread -lm"
+    --extra-ldflags="$FF_LDFLAGS" \
+    --extra-libs="$FF_LIBS"
   make -j"$NPROC"
-  strip -s ffmpeg.exe
-  cp -f ffmpeg.exe "$OUT_FILE"
+  strip "$STRIP_FLAGS" "$FF_BIN"
+  cp -f "$FF_BIN" "$OUT_FILE"
 )
 
 echo "=== Verifying $OUT_FILE ==="
 "$OUT_FILE" -version | head -n 3
 ENCODERS="$("$OUT_FILE" -hide_banner -encoders)"
-for enc in libx264 libx265 libsvtav1 h264_nvenc hevc_nvenc av1_nvenc aac mjpeg; do
+REQ_ENCODERS=(libx264 libx265 libsvtav1 aac mjpeg)
+if [[ "$HOST_OS" != "darwin" ]]; then
+  REQ_ENCODERS+=(h264_nvenc hevc_nvenc av1_nvenc)
+fi
+for enc in "${REQ_ENCODERS[@]}"; do
   if ! grep -qw "$enc" <<<"$ENCODERS"; then
     echo "ERROR: missing encoder $enc" >&2
     exit 1
@@ -350,11 +441,25 @@ if ! grep -qw "libdav1d" <<<"$DECODERS"; then
   exit 1
 fi
 
-if command -v objdump >/dev/null 2>&1; then
+if [[ "$HOST_OS" == "windows" ]] && command -v objdump >/dev/null 2>&1; then
   DLLS="$(objdump -p "$OUT_FILE" | grep 'DLL Name:' || true)"
   echo "$DLLS"
   if grep -iE 'libstdc\+\+|libgcc|libwinpthread|libx264|libx265|svtav1|dav1d|zlib' <<<"$DLLS"; then
     echo "ERROR: non-system DLL dependency detected!" >&2
+    exit 1
+  fi
+elif [[ "$HOST_OS" == "linux" ]] && command -v ldd >/dev/null 2>&1; then
+  LIBS="$(ldd "$OUT_FILE" || true)"
+  echo "$LIBS"
+  if grep -iE 'libx264|libx265|svtav1|dav1d|libstdc\+\+' <<<"$LIBS"; then
+    echo "ERROR: non-system shared library dependency detected!" >&2
+    exit 1
+  fi
+elif [[ "$HOST_OS" == "darwin" ]] && command -v otool >/dev/null 2>&1; then
+  DYLIBS="$(otool -L "$OUT_FILE" | tail -n +2)"
+  echo "$DYLIBS"
+  if grep -vE '^\s*(/usr/lib/|/System/Library/)' <<<"$DYLIBS"; then
+    echo "ERROR: non-system dylib dependency detected!" >&2
     exit 1
   fi
 fi

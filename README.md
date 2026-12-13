@@ -4,9 +4,9 @@
 
 # 轻帧 · QingZhen
 
-**轻量、离线、开箱即用的 Windows 原生批量视频压缩工具**
+**轻量、离线、开箱即用的跨平台原生批量视频压缩工具**
 
-[![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6?style=flat-square&logo=windows)](https://github.com/harenk1337/qingzhen)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6?style=flat-square)](https://github.com/harenk1337/qingzhen/releases)
 [![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go)](https://go.dev/)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-9.1_Trimmed-007808?style=flat-square&logo=ffmpeg)](https://ffmpeg.org/)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
@@ -18,7 +18,7 @@
 
 ## 简介
 
-**轻帧（QingZhen）** 是一款专为 Windows 10/11 x64 打造的本地批量视频压缩桌面应用。界面基于 Go 与 [MyGo](https://github.com/egoist/mygo) 原生渲染，内置裁剪编译的静态版 **FFmpeg 9.1**——无需单独安装 FFmpeg、无需配置环境变量，不依赖任何外部运行时，双击即可离线完成视频探测与高质量转码。
+**轻帧（QingZhen）** 是一款支持 **Windows x64 / macOS (Apple Silicon) / Linux x64** 的本地批量视频压缩桌面应用。界面基于 Go 与 [MyGo](https://github.com/egoist/mygo) 原生渲染，内置裁剪编译的静态版 **FFmpeg 9.1**——无需单独安装 FFmpeg、无需配置环境变量，不依赖任何外部运行时，解压即可离线完成视频探测与高质量转码。
 
 ## 特性亮点
 
@@ -36,10 +36,13 @@
 
 ### 1. 绿色便携版（推荐）
 
-1. 下载并解压 `QingZhen-portable-windows-amd64.zip`。
-2. 直接双击运行 `QingZhen.exe`。
-3. 拖入视频或点击 **添加视频** 多选，在右侧调整参数后点击 **开始压缩**。
-4. 压缩完成后可点击队列行右侧的文件夹图标，在资源管理器中直接定位输出文件。
+前往 [GitHub Releases](https://github.com/harenk1337/qingzhen/releases) 下载对应平台压缩包并解压即可使用：
+
+- **Windows x64**（`QingZhen-*-windows-amd64.zip`）：双击运行 `QingZhen.exe`。
+- **macOS (Apple Silicon)**（`QingZhen-*-macos-arm64.zip`）：打开 `QingZhen.app`（首次打开如遇“无法验证开发者”提示，在终端执行 `xattr -dr com.apple.quarantine QingZhen.app`）。
+- **Linux x64**（`QingZhen-*-linux-amd64.tar.gz`）：解压后运行 `./qingzhen`（桌面环境需安装 GTK3 / WebKitGTK 系统库）。
+
+拖入视频或点击 **添加视频** 多选，在右侧调整参数后点击 **开始压缩**；完成后点击队列行右侧的文件夹图标即可在文件管理器中定位输出。
 
 > **便携模式说明**：便携包内已自带 `data/` 目录。首次运行会在 `data/ffmpeg-<hash>/` 下缓存内置 `ffmpeg.exe`，主题设置保存在 `data/theme`；若单独复制 `QingZhen.exe` 运行（无同级 `data/` 目录），则会使用 `%LOCALAPPDATA%\QingZhen` 与 `%APPDATA%\QingZhen`。
 

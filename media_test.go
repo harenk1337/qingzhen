@@ -547,6 +547,14 @@ func TestPortableDataDir(t *testing.T) {
 	if got := portableDataDirFor(exe); got != dataPath {
 		t.Fatalf("with data dir: got %q, want %q", got, dataPath)
 	}
+
+	macExe := filepath.Join(root, "QingZhen.app", "Contents", "MacOS", "QingZhen")
+	if err := os.MkdirAll(filepath.Dir(macExe), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := portableDataDirFor(macExe); got != dataPath {
+		t.Fatalf("macOS bundle sibling data dir: got %q, want %q", got, dataPath)
+	}
 }
 
 func TestExtractFFmpegInDir(t *testing.T) {
@@ -565,7 +573,7 @@ func TestExtractFFmpegInDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(dataDir, tag, "ffmpeg.exe")
+	want := filepath.Join(dataDir, tag, ffmpegBinaryName)
 	if target != want {
 		t.Fatalf("target path mismatch: got %q, want %q", target, want)
 	}

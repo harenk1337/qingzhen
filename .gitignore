@@ -4,6 +4,7 @@
 /video-demo/
 /results/
 PLANS.md
+assets/ffmpeg.gz
 *.exe
 .env
 .env.*
