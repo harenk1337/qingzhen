@@ -130,6 +130,7 @@ jobs:
       - name: Consolidate checksums and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           cat release-assets/*.sha256 > release-assets/SHA256SUMS.txt
