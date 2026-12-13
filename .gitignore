@@ -1,0 +1,9 @@
+/bin/
+/dist/
+/.ffmpeg-build/
+/video-demo/
+/results/
+PLANS.md
+*.exe
+.env
+.env.*

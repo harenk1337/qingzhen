@@ -1,0 +1,99 @@
+name: Build Trimmed FFmpeg & Portable Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_tag:
+        description: 'FFmpeg git tag'
+        required: true
+        default: 'n9.1'
+      svt_av1_tag:
+        description: 'SVT-AV1 git tag'
+        required: true
+        default: 'v4.0.1'
+      nv_codec_tag:
+        description: 'nv-codec-headers git tag'
+        required: true
+        default: 'n12.2.72.0'
+      build_portable:
+        description: 'Also build and upload portable ZIP package'
+        required: true
+        type: boolean
+        default: true
+  push:
+    paths:
+      - 'scripts/build_ffmpeg.sh'
+      - '.github/workflows/build-ffmpeg.yml'
+
+jobs:
+  build-ffmpeg:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ntldd
+            make
+            git
+            diffutils
+
+      - name: Build trimmed static ffmpeg.exe
+        env:
+          FFMPEG_TAG: ${{ inputs.ffmpeg_tag || 'n9.1' }}
+          SVT_AV1_TAG: ${{ inputs.svt_av1_tag || 'v4.0.1' }}
+          NV_CODEC_TAG: ${{ inputs.nv_codec_tag || 'n12.2.72.0' }}
+        run: bash scripts/build_ffmpeg.sh --out dist/ffmpeg-trimmed/ffmpeg.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-trimmed-windows-amd64
+          path: dist/ffmpeg-trimmed/ffmpeg.exe
+
+  build-portable:
+    needs: build-ffmpeg
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_portable }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-trimmed-windows-amd64
+          path: dist/ffmpeg-trimmed
+
+      - name: Bundle trimmed FFmpeg
+        env:
+          FFMPEG_PATH: dist\ffmpeg-trimmed\ffmpeg.exe
+        run: go run assets/bundle_ffmpeg.go
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test -count=1 -v ./...
+
+      - name: Package portable archive
+        run: go run assets/package_portable.go
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QingZhen-portable-windows-amd64
+          path: |
+            dist/QingZhen-portable-windows-amd64.zip
+            dist/QingZhen-portable-windows-amd64.zip.sha256
